@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "node",
+      "args": ["@modelcontextprotocol/server-filesystem"],
+      "description": "Accesso atomico e sicuro a file e directory del workspace."
+    },
+    "memory": {
+      "command": "node",
+      "args": ["@modelcontextprotocol/server-memory"],
+      "description": "Knowledge graph semantico per entità e relazioni operative."
+    }
+  }
+}
