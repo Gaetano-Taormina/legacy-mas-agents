@@ -1,44 +1,55 @@
 # 📖 Architectural Separation Guide: Personal vs Core MAS
 
-This document explains the architectural and semantic logic adopted to decouple personal governance from the technical multi-agent framework.
+Questo documento illustra la logica semantica e architetturale adottata per disaccoppiare la **Governance Personale** dal **Framework MAS Agnostico** e dall'**Ecosistema MCP**.
 
 ---
 
-## 👤 1. Personal Governance Level (`01-personal-governance/`)
+## 👤 1. Livello di Governance Personale (`01-personal-governance/`)
 
-The personal layer defines **how the AI assistant communicates and behaves with the developer**:
+Definisce **come l'assistente AI comunica ed interagisce con lo sviluppatore**:
 
-- **[user-rules.md](../01-personal-governance/user-rules.md)**: The 7 core rules (Anti-Verbose chat, executive file overrides, queue handling, markdownlint enforcement).
-- **[commit-and-chat-policy.md](../01-personal-governance/commit-and-chat-policy.md)**: English Conventional Commit policy and conversational brevity standards.
+- **[user-rules.md](../01-personal-governance/user-rules.md)**: Le 6 regole comportamentali (Anti-Verbose, deroga esecutiva su file, coda messaggi, English commits, auto-fix markdownlint, trasparenza tecnica) + 3 pilastri di governance MAS.
+- **[commit-and-chat-policy.md](../01-personal-governance/commit-and-chat-policy.md)**: Standard per risposte rapide e formato Conventional Commits.
+- **[README.md](../01-personal-governance/README.md)**: Istruzioni di importazione nei settings globali o locali.
 
-> **Objective**: Enable full customization of developer preferences without affecting underlying agent collaboration protocols.
+> **Obiettivo**: Personalizzazione totale del workflow dello sviluppatore senza modificare il motore di cooperazione tra agenti.
 
 ---
 
-## ⚙️ 2. Core MAS Framework Level (`02-core-mas-framework/`)
+## ⚙️ 2. Livello del Framework Core MAS (`02-core-mas-framework/`)
 
-The core layer provides an **agnostic, universal multi-agent execution engine**:
+Fornisce un **motore di esecuzione multi-agente agnostico e riutilizzabile**:
 
-- **Agent Roles (`.agents/roles/`)**:
-  - `orchestrator.md`: Task decomposition, state machine oversight, and automatic ADR drafting.
-  - `autotester.md`: Test runner execution and automated Self-Healing Loop.
-  - `devops-git.md`: Lint gatekeeping (`pnpm lint`) and version control enforcement.
-  - `teacher-handoff.md`: Snapshot compilation for rapid context migration.
-- **Shared Skills (`.agents/shared-skills/`)**:
-  - `autotest-suite/`: Test execution and automated fixing workflows.
-  - `code-quality/`: Zero-warning standards and defensive design patterns.
-  - `git-workflow/`: Pre-commit validation and Conventional Commit gates.
-- **Operational Memory (`.agents/memory/`)**:
-  - `state-log.md`: Chronological state transition registry.
-  - `context-graph.json`: Semantic graph mapping agents, relationships, and status.
+- **Ruoli Agente (`.agents/roles/`)**:
+  - `orchestrator.md`: Scomposizione dei task, gestione State Machine e redazione automatica ADR.
+  - `autotester.md`: Esecuzione test e Self-Healing Loop autonomo.
+  - `devops-git.md`: Gatekeeping (`pnpm lint`) e version control rigoroso.
+  - `teacher-handoff.md`: Creazione snapshot contestuali per la migrazione e clustering ADR per il decommissioning.
+- **Skill Condivise (`.agents/shared-skills/`)**:
+  - `autotest-suite/`: Flussi operativi per runner e correzione errori.
+  - `code-quality/`: Standard zero-warning e pattern difensivi.
+  - `git-workflow/`: Validazioni pre-commit e gestione branch.
+- **Memoria Operativa (`.agents/memory/`)**:
+  - `state-log.md`: Registro cronologico delle transizioni di stato.
+  - `context-graph.json`: Grafo semantico per entità e relazioni.
   - `adr/`: Architectural Decision Records (`template.md`, `0001-init-mas-and-autotester.md`).
-- **MCP Servers (`mcp/`)**:
-  - `mcp_config.json`: Standardized definitions for atomic filesystem access and knowledge graph memory.
-- **YAML Workflows (`workflows/`)**:
-  - `init-enterprise-agents.md`: Baseline MAS infrastructure setup.
-  - `autotester.md`: Self-healing automated testing pipeline.
-  - `export-handoff.md` & `import-handoff.md`: Zero-overhead context migration bridge.
+- **Ecosistema MCP (`mcp/`)**:
+  - [mcp_config.json](../02-core-mas-framework/mcp/mcp_config.json): Registrazione server (filesystem, memory, github, shell).
+  - [README.md](../02-core-mas-framework/mcp/README.md): Guida operativa ai server MCP e gestione lazy/eager tools.
+- **Workflow Standard (`workflows/`)**:
+  - `init-enterprise-agents.md`: Bootstrap infrastruttura MAS.
+  - `autotester.md`: Pipeline di test e autoriparazione.
+  - `export-handoff.md` / `import-handoff.md`: Ponte contestuale per migrazione rapida.
+  - `decommission-mas.md`: Dissoluzione e archiviazione esterna delle decisioni.
 
 ---
 
-[⬅️ Back to Root README](../README.md)
+## 📚 3. Documentazione di Riferimento (`docs/`)
+
+- [🔌 MCP Architecture Guide](mcp-architecture-guide.md): Dettaglio tecnico su come gli agenti invocano i tool MCP.
+- [🔄 MAS Lifecycle Guide](mas-lifecycle-guide.md): Diagramma e fasi complete dal bootstrap al congedo.
+- [👥 Role Matrix](role-matrix.md): Mappa ruoli, responsabilità e permessi.
+
+---
+
+[⬅️ Torna al README Radice](../README.md)

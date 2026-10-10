@@ -3,12 +3,22 @@
     "filesystem": {
       "command": "node",
       "args": ["@modelcontextprotocol/server-filesystem"],
-      "description": "Accesso atomico e sicuro a file e directory del workspace."
+      "description": "Accesso atomico e sicuro a file e directory del workspace (read, write, edit, directory tree)."
     },
     "memory": {
       "command": "node",
       "args": ["@modelcontextprotocol/server-memory"],
-      "description": "Knowledge graph semantico per entità e relazioni operative."
+      "description": "Knowledge graph semantico per entità, relazioni e osservazioni contestuali persistenti."
+    },
+    "github": {
+      "command": "node",
+      "args": ["@modelcontextprotocol/server-github"],
+      "description": "Integrazione GitHub per PR, issue, branch, commit review e automazione remota."
+    },
+    "shell": {
+      "command": "node",
+      "args": ["@modelcontextprotocol/server-shell"],
+      "description": "Esecuzione controllata e trasparente di comandi terminale nel rispetto del sandbox."
     }
   }
 }
