@@ -38,3 +38,12 @@ desktop.ini
 scratch/
 HANDOFF_TRANSFER.md
 PLAN.md
+
+# MAS runtime state (rigenerato automaticamente)
+.mas/*
+.mas-archive/
+
+# Generated MAS test suite (creata da init)
+test/cli/
+test/core/
+test/lifecycle/
