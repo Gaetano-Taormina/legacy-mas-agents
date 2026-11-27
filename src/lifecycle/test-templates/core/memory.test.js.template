@@ -1,0 +1,54 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mock } from 'node:test';
+import { Memory } from '../../src/core/memory.js';
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('corrupted JSON: warning emitted and fallback to empty state', (t) => {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, 'state.json'), '{ this is not JSON ');
+  const warn = mock.method(console, 'warn', () => {});
+  t.after(() => warn.mock.restore());
+
+  const memory = new Memory(dir);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(memory.loadState().masState, 'IDLE');
+  assert.deepEqual(memory.loadState().tasks, []);
+});
+
+test('node paths normalized with "/" separators even on Windows', (t) => {
+  const dir = tempDir(t);
+  const masDir = join(dir, 'mas');
+  mkdirSync(join(masDir, 'skills', 'demo'), { recursive: true });
+  writeFileSync(join(masDir, 'skills', 'demo', 'SKILL.md'), '# Demo');
+  const memory = new Memory(join(dir, '.mas'));
+  memory.loadPayload(masDir);
+
+  const skill = memory.getGraph().nodes.find((n) => n.type === 'skill');
+  assert.ok(skill, 'skill node created');
+  assert.ok(skill.id.endsWith('skills/demo/SKILL.md'), `id with forward slash: ${skill.id}`);
+  assert.ok(!skill.id.includes('\\'), 'no backslash in id');
+  assert.equal(skill.label, 'skills/demo/SKILL');
+});
+
+test('non-persistent memory keeps state in memory without creating files', (t) => {
+  const dir = tempDir(t);
+  const baseDir = join(dir, '.mas');
+  const memory = new Memory(baseDir, { persistent: false });
+
+  memory.saveState({ state: 'ACTIVE', history: [] });
+  memory.addTask({ id: 'task-1', title: 'demo', status: 'pending' });
+  memory.addNode({ id: 'agent:demo', type: 'agent', label: 'demo' });
+
+  assert.equal(memory.loadState().masState, 'ACTIVE');
+  assert.equal(memory.listTasks().length, 1);
+  assert.ok(!existsSync(baseDir), '.mas must not be created');
+});

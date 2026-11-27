@@ -1,0 +1,57 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { StateMachine, IllegalTransitionError } from '../../src/core/state-machine.js';
+
+test('full cycle IDLE → ACTIVE → TESTING → HEALING → TESTING → DONE → IDLE', () => {
+  const sm = new StateMachine();
+  assert.equal(sm.state, 'IDLE');
+  sm.send('start');
+  sm.send('task_ready');
+  sm.send('test_failed');
+  sm.send('fix_applied');
+  sm.send('test_passed');
+  sm.send('reset');
+  assert.equal(sm.state, 'IDLE');
+  assert.equal(sm.snapshot().history.length, 6);
+});
+
+test('illegal transition throws IllegalTransitionError', () => {
+  const sm = new StateMachine();
+  assert.throws(() => sm.send('test_passed'), IllegalTransitionError);
+  assert.equal(sm.state, 'IDLE');
+  assert.equal(sm.snapshot().history.length, 0);
+});
+
+test('reset is logged in history from every non-IDLE state; from IDLE it is illegal', () => {
+  for (const [setup, from] of [
+    [() => {}, 'IDLE'],
+    [(sm) => sm.send('start'), 'ACTIVE'],
+    [(sm) => { sm.send('start'); sm.send('task_ready'); }, 'TESTING'],
+    [(sm) => { sm.send('start'); sm.send('task_ready'); sm.send('test_failed'); }, 'HEALING'],
+  ]) {
+    const sm = new StateMachine();
+    setup(sm);
+    if (from === 'IDLE') {
+      // from IDLE reset is not a defined transition: it must throw
+      assert.throws(() => sm.send('reset'), IllegalTransitionError);
+      continue;
+    }
+    sm.send('reset');
+    assert.equal(sm.state, 'IDLE');
+    const last = sm.snapshot().history.at(-1);
+    assert.equal(last.event, 'reset');
+    assert.equal(last.from, from);
+  }
+});
+
+test('snapshot and restore preserve state and history', () => {
+  const sm = new StateMachine();
+  sm.send('start');
+  sm.send('task_ready');
+  const snap = sm.snapshot();
+
+  const restored = new StateMachine();
+  restored.restore(snap.state, snap.history);
+  assert.equal(restored.state, 'TESTING');
+  assert.deepEqual(restored.snapshot(), snap);
+});

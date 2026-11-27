@@ -1,0 +1,122 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { runMenu } from '../../src/cli/menu.js';
+
+function createHarness({ tty = true } = {}) {
+  const input = new PassThrough();
+  input.isTTY = tty;
+  const output = new PassThrough();
+  let outputText = '';
+  output.on('data', (chunk) => { outputText += chunk.toString(); });
+  const calls = [];
+  const actions = {
+    demo: async (...args) => { calls.push(['demo', ...args]); },
+    initBase: async (...args) => { calls.push(['init-base', ...args]); },
+    initAdvanced: async (...args) => { calls.push(['init-advanced', ...args]); },
+  };
+  return { input, output, actions, calls, outputText: () => outputText };
+}
+
+async function runWithInput(harness, inputText) {
+  const resultPromise = runMenu(harness);
+  harness.input.end(inputText);
+  return resultPromise;
+}
+
+test('demo choice runs only the demo action', async () => {
+  const harness = createHarness();
+  const result = await runWithInput(harness, '1\n');
+  assert.deepEqual(result, { status: 'demo' });
+  assert.deepEqual(harness.calls, [['demo']]);
+  assert.doesNotMatch(harness.outputText(), /Import an existing MAS/);
+});
+
+test('base init without import passes no path', async () => {
+  const harness = createHarness();
+  const result = await runWithInput(harness, '2\n\n');
+  assert.deepEqual(result, { status: 'init-base' });
+  assert.deepEqual(harness.calls, [['init-base', undefined]]);
+  assert.match(harness.outputText(), /Import an existing MAS\?/);
+});
+
+test('advanced init with import passes the supplied path', async () => {
+  const harness = createHarness();
+  const result = await runWithInput(harness, '3\ny\nC:/old/mas\n');
+  assert.deepEqual(result, { status: 'init-advanced' });
+  assert.deepEqual(harness.calls, [['init-advanced', 'C:/old/mas']]);
+});
+
+test('initialized menu asks for y/N confirmation before the advanced upgrade', async () => {
+  const harness = createHarness();
+  harness.initialized = true;
+  const result = await runWithInput(harness, 'y\n');
+  assert.deepEqual(result, { status: 'init-advanced' });
+  assert.deepEqual(harness.calls, [['init-advanced']]);
+  assert.match(harness.outputText(), /Upgrade to advanced\? \[y\/N\]/);
+  assert.doesNotMatch(harness.outputText(), /MAS Menu|Select \[1\]|Init base|Demo|Import an existing MAS/);
+});
+
+test('initialized menu treats an empty confirmation as no', async () => {
+  const harness = createHarness();
+  harness.initialized = true;
+  const result = await runWithInput(harness, '\n');
+  assert.deepEqual(result, { status: 'cancelled' });
+  assert.deepEqual(harness.calls, []);
+  assert.match(harness.outputText(), /Upgrade to advanced\? \[y\/N\]/);
+});
+
+test('EOF during the import prompt cancels without initialization', async () => {
+  const harness = createHarness();
+  const result = await runWithInput(harness, '2\n');
+  assert.deepEqual(result, { status: 'cancelled' });
+  assert.deepEqual(harness.calls, []);
+});
+
+test('invalid input re-prompts and q cancels without actions', async () => {
+  const harness = createHarness();
+  const result = await runWithInput(harness, 'invalid\nq\n');
+  assert.deepEqual(result, { status: 'cancelled' });
+  assert.deepEqual(harness.calls, []);
+  assert.match(harness.outputText(), /Invalid choice/);
+});
+
+test('CLI uses the direct advanced confirmation when MAS is initialized', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-menu-cli-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(fileURLToPath(new URL('../../src/', import.meta.url)), join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'mas'));
+  mkdirSync(join(dir, '.mas'));
+  writeFileSync(join(dir, '.mas', 'state.json'), JSON.stringify({ masState: 'IDLE', history: [], currentTaskId: null, tasks: [] }));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+
+  const result = spawnSync(process.execPath, [join(dir, 'src', 'index.js'), 'menu'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Interactive input is required/);
+  assert.doesNotMatch(result.stdout, /MAS Menu|Select \[1\]|Init base|Demo/);
+});
+
+test('CLI demo before init does not create .mas', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-demo-cli-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(fileURLToPath(new URL('../../src/', import.meta.url)), join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+
+  const result = spawnSync(process.execPath, [join(dir, 'src', 'index.js'), 'demo'], { cwd: dir, encoding: 'utf8' });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!existsSync(join(dir, '.mas')), '.mas must not exist before init');
+});
+
+test('non-interactive input prints instructions without running actions', async () => {
+  const harness = createHarness({ tty: false });
+  const result = await runWithInput(harness, '');
+  assert.deepEqual(result, { status: 'non-interactive' });
+  assert.deepEqual(harness.calls, []);
+  assert.match(harness.outputText(), /Interactive input is required/);
+});

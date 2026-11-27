@@ -1,0 +1,86 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isMasInitialized, syncMasScripts } from '../../src/lifecycle/scripts.js';
+
+const RUNTIME_SCRIPTS = ['mas:state', 'mas:export', 'mas:import', 'mas:decommission'];
+const REMOVED_SCRIPTS = ['mas:demo', 'mas:init', 'mas:init:advanced', 'mas:test'];
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-scripts-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function writePackage(dir) {
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({
+    type: 'module',
+    scripts: {
+      test: 'node --test',
+      'mas:state': 'old-state',
+      'mas:test': 'old-test',
+      'mas:demo': 'old-demo',
+      'mas:init': 'old-init',
+      'mas:init:advanced': 'old-advanced',
+      'mas:export': 'old-export',
+      'mas:import': 'old-import',
+      'mas:decommission': 'old-decommission',
+      custom: 'echo custom',
+    },
+  }, null, 2));
+}
+
+function readPackage(dir) {
+  return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+}
+
+function createInitializedMas(dir) {
+  mkdirSync(join(dir, 'mas'), { recursive: true });
+  mkdirSync(join(dir, '.mas'), { recursive: true });
+  writeFileSync(join(dir, '.mas', 'state.json'), '{}');
+}
+
+test('initialization requires both mas directory and state file', (t) => {
+  const dir = tempDir(t);
+  assert.equal(isMasInitialized(dir), false);
+  mkdirSync(join(dir, 'mas'));
+  assert.equal(isMasInitialized(dir), false);
+  mkdirSync(join(dir, '.mas'));
+  writeFileSync(join(dir, '.mas', 'state.json'), '{}');
+  assert.equal(isMasInitialized(dir), true);
+  rmSync(join(dir, 'mas'), { recursive: true });
+  assert.equal(isMasInitialized(dir), false);
+});
+
+test('pre-init sync keeps smoke test and removes managed scripts', (t) => {
+  const dir = tempDir(t);
+  writePackage(dir);
+  syncMasScripts(dir);
+  const pkg = readPackage(dir);
+  assert.equal(pkg.scripts.mas, 'node src/index.js menu');
+  assert.equal(pkg.scripts.test, 'node --test test/smoke.test.js');
+  for (const name of [...RUNTIME_SCRIPTS, ...REMOVED_SCRIPTS]) {
+    assert.equal(pkg.scripts[name], undefined, `${name} must be absent`);
+  }
+  assert.equal(pkg.scripts.custom, 'echo custom');
+});
+
+test('post-init sync adds runtime scripts and full test scope', (t) => {
+  const dir = tempDir(t);
+  writePackage(dir);
+  createInitializedMas(dir);
+  syncMasScripts(dir);
+  const pkg = readPackage(dir);
+  assert.equal(pkg.scripts.mas, 'node src/index.js menu');
+  assert.equal(pkg.scripts.test, 'node --test');
+  assert.equal(pkg.scripts['mas:state'], 'node src/index.js state');
+  assert.equal(pkg.scripts['mas:export'], 'node src/index.js export');
+  assert.equal(pkg.scripts['mas:import'], 'node src/index.js import');
+  assert.equal(pkg.scripts['mas:decommission'], 'node src/index.js decommission');
+  for (const name of REMOVED_SCRIPTS) {
+    assert.equal(pkg.scripts[name], undefined, `${name} must be removed`);
+  }
+  assert.equal(pkg.scripts.custom, 'echo custom');
+});

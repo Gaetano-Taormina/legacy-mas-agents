@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { initMas } from '../../src/lifecycle/init.js';
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-init-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('init from zero: creates mas/ structure, .mas/ state, and package.json scripts', (t) => {
+  const dir = tempDir(t);
+  const logs = [];
+  initMas({ rootDir: dir, logger: (m) => logs.push(m) });
+
+  // mas/ structure created
+  for (const p of ['roles/orchestrator.md', 'skills/autotest-suite/SKILL.md', 'workflows/autotester.md', 'adr/template.md', 'mcp_config.json']) {
+    assert.ok(existsSync(join(dir, 'mas', p)), `file created: mas/${p}`);
+  }
+  // initial state
+  assert.ok(existsSync(join(dir, '.mas', 'state.json')));
+  const state = JSON.parse(readFileSync(join(dir, '.mas', 'state.json'), 'utf-8'));
+  assert.equal(state.masState, 'IDLE');
+  // package.json with scripts
+  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8'));
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.scripts.mas, 'node src/index.js menu');
+  assert.equal(pkg.scripts.test, 'node --test');
+  for (const s of ['mas:state', 'mas:export', 'mas:import', 'mas:decommission']) assert.ok(pkg.scripts[s], `script ${s}`);
+  for (const s of ['mas:demo', 'mas:init', 'mas:init:advanced', 'mas:test']) assert.equal(pkg.scripts[s], undefined, `removed script ${s}`);
+});
+
+test('init is idempotent: preserves user files and custom scripts', (t) => {
+  const dir = tempDir(t);
+  initMas({ rootDir: dir, logger: () => {} });
+
+  // Modify a file and the scripts, then rerun init.
+  const rolePath = join(dir, 'mas', 'roles', 'orchestrator.md');
+  writeFileSync(rolePath, '# modified by user\n');
+  const pkgPath = join(dir, 'package.json');
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+  pkg.scripts.custom = 'echo custom';
+  pkg.scripts.test = 'echo my-test';
+  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
+
+  initMas({ rootDir: dir, logger: () => {} });
+
+  assert.equal(readFileSync(rolePath, 'utf-8'), '# modified by user\n', 'user file not overwritten');
+  const pkg2 = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+  assert.equal(pkg2.scripts.test, 'node --test', 'managed test script restored');
+  assert.equal(pkg2.scripts.custom, 'echo custom', 'custom script preserved');
+});
+
+test('base init does not generate advanced files (devops-git, git-workflow, decommission)', (t) => {
+  const dir = tempDir(t);
+  initMas({ rootDir: dir, logger: () => {} });
+  assert.ok(!existsSync(join(dir, 'mas', 'roles', 'devops-git.md')));
+  assert.ok(!existsSync(join(dir, 'mas', 'skills', 'git-workflow', 'SKILL.md')));
+  assert.ok(!existsSync(join(dir, 'mas', 'workflows', 'decommission-mas.md')));
+});
+
+test('advanced init with .git unlocks devops-git, git-workflow, and decommission', (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, '.git'));
+  initMas({ rootDir: dir, advanced: true, logger: () => {} });
+  assert.ok(existsSync(join(dir, 'mas', 'roles', 'devops-git.md')));
+  assert.ok(existsSync(join(dir, 'mas', 'skills', 'git-workflow', 'SKILL.md')));
+  assert.ok(existsSync(join(dir, 'mas', 'workflows', 'decommission-mas.md')));
+});
+
+test('advanced init without .git keeps devops-git and git-workflow locked, but generates decommission', (t) => {
+  const dir = tempDir(t);
+  initMas({ rootDir: dir, advanced: true, logger: () => {} });
+  assert.ok(!existsSync(join(dir, 'mas', 'roles', 'devops-git.md')), 'devops-git locked without .git');
+  assert.ok(!existsSync(join(dir, 'mas', 'skills', 'git-workflow', 'SKILL.md')), 'git-workflow locked without .git');
+  assert.ok(existsSync(join(dir, 'mas', 'workflows', 'decommission-mas.md')), 'decommission always generated');
+});
+
+test('init with importFrom copies an existing MAS payload as inspiration', (t) => {
+  const oldDir = tempDir(t);
+  const newDir = tempDir(t);
+  // Old project with custom payload.
+  mkdirSync(join(oldDir, 'mas', 'roles'), { recursive: true });
+  writeFileSync(join(oldDir, 'mas', 'roles', 'custom-role.md'), '# Custom Role');
+  writeFileSync(join(oldDir, 'mas', 'mcp_config.json'), JSON.stringify({ mcpServers: { filesystem: { args: ['C:/old/project'] } } }));
+
+  initMas({ rootDir: newDir, importFrom: oldDir, logger: () => {} });
+
+  // Custom file copied.
+  assert.ok(existsSync(join(newDir, 'mas', 'roles', 'custom-role.md')), 'custom file imported');
+  // mcp_config.json regenerated with the new rootDir, not the old one.
+  const mcp = JSON.parse(readFileSync(join(newDir, 'mas', 'mcp_config.json'), 'utf-8'));
+  assert.ok(mcp.mcpServers.filesystem.args.includes(newDir), 'mcp_config contains the new project path');
+  assert.ok(!mcp.mcpServers.filesystem.args.includes('C:/old/project'), 'no old project path');
+});
+
+test('init with invalid importFrom falls back to base files', (t) => {
+  const dir = tempDir(t);
+  initMas({ rootDir: dir, importFrom: join(dir, 'nonexistent'), logger: () => {} });
+  assert.ok(existsSync(join(dir, 'mas', 'roles', 'orchestrator.md')), 'base files generated');
+});
+
+test('init generates the full test suite without replacing smoke.test.js', (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, 'test'), { recursive: true });
+  const smoke = join(dir, 'test', 'smoke.test.js');
+  writeFileSync(smoke, '# custom smoke\n');
+
+  initMas({ rootDir: dir, logger: () => {} });
+
+  assert.equal(readFileSync(smoke, 'utf8'), '# custom smoke\n');
+  for (const p of ['cli/menu.test.js', 'core/state-machine.test.js', 'lifecycle/init.test.js']) {
+    assert.ok(existsSync(join(dir, 'test', p)), `generated test: ${p}`);
+  }
+});

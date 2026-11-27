@@ -1,0 +1,180 @@
+import { test, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Orchestrator } from '../../src/core/orchestrator.js';
+import { Memory } from '../../src/core/memory.js';
+
+function makeAgent({ failTests = 0, runFails = false, healFails = false } = {}) {
+  let tests = 0;
+  return {
+    name: 'test-agent',
+    capability: 'test',
+    canHandle: () => true,
+    async onRun() {
+      return runFails ? { ok: false, message: 'run failed' } : { ok: true, message: 'run ok' };
+    },
+    async onTest() {
+      tests++;
+      return tests <= failTests
+        ? { ok: false, message: `test ${tests} failed` }
+        : { ok: true, message: 'test passed' };
+    },
+    async onHeal() {
+      return healFails ? { ok: false, message: 'heal failed' } : { ok: true, message: 'healed' };
+    },
+  };
+}
+
+function makeOrchestrator(t, agentOptions) {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const orch = new Orchestrator({ memory: new Memory(join(dir, '.mas')), payloadDir: join(dir, 'mas') });
+  orch.registerAgent(makeAgent(agentOptions));
+  return { orch, dir };
+}
+
+test('self-healing loop: test failed once, heal, retest passed', async (t) => {
+  const { orch } = makeOrchestrator(t, { failTests: 1 });
+  const taskId = await orch.submit('demo task');
+
+  const task = orch.getTasks().find((x) => x.id === taskId);
+  assert.equal(task.status, 'done');
+  assert.equal(task.result, 'test passed');
+  assert.equal(orch.getState(), 'IDLE');
+});
+
+test('run failed: task marked failed and submit throws', async (t) => {
+  const { orch } = makeOrchestrator(t, { runFails: true });
+  await assert.rejects(() => orch.submit('demo task'), /failed during execution/);
+
+  const task = orch.getTasks()[0];
+  assert.equal(task.status, 'failed');
+  assert.equal(orch.getState(), 'IDLE');
+});
+
+test('healing always failing: task failed after maximum attempts', async (t) => {
+  const { orch } = makeOrchestrator(t, { failTests: 99, healFails: true });
+  await assert.rejects(() => orch.submit('demo task'), /Healing failed/);
+
+  const task = orch.getTasks()[0];
+  assert.equal(task.status, 'failed');
+  assert.equal(orch.getState(), 'IDLE');
+});
+
+test('test always failing with healing possible: abandon after MAX attempts', async (t) => {
+  const { orch } = makeOrchestrator(t, { failTests: 99 });
+  // healing ok but the test keeps failing → after 3 heals the task is abandoned
+  await assert.rejects(() => orch.submit('demo task'), /abandoned after 3 heal attempts/);
+
+  const task = orch.getTasks()[0];
+  assert.equal(task.status, 'failed');
+});
+
+test('payload loaded at startup as nodes in the context graph', async (t) => {
+  const { dir } = makeOrchestrator(t);
+  const masDir = join(dir, 'mas');
+  mkdirSync(join(masDir, 'skills', 'demo-skill'), { recursive: true });
+  mkdirSync(join(masDir, 'adr'), { recursive: true });
+  writeFileSync(join(masDir, 'skills', 'demo-skill', 'SKILL.md'), '# Demo');
+  writeFileSync(join(masDir, 'adr', '0001-test.md'), '# ADR');
+
+  const orch2 = new Orchestrator({ memory: new Memory(join(dir, '.mas2')), payloadDir: masDir });
+  const types = orch2.getGraph().nodes.map((n) => n.type);
+  assert.ok(types.includes('skill'));
+  assert.ok(types.includes('adr'));
+  assert.ok(orch2.getGraph().nodes.some((n) => n.id === 'payload:' + masDir));
+});
+
+test('state persisted and restored across orchestrator instances', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseDir = join(dir, '.mas');
+
+  const orch1 = new Orchestrator({ memory: new Memory(baseDir), payloadDir: join(dir, 'mas') });
+  orch1.registerAgent(makeAgent({ failTests: 1 }));
+  await orch1.submit('demo task');
+
+  const orch2 = new Orchestrator({ memory: new Memory(baseDir), payloadDir: join(dir, 'mas') });
+  assert.equal(orch2.getState(), 'IDLE');
+  assert.equal(orch2.getTasks().length, 1);
+  assert.equal(orch2.getTasks()[0].status, 'done');
+});
+
+test('crash mid-task: at restart the interrupted task is failed and the MAS restarts from IDLE', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseDir = join(dir, '.mas');
+
+  // Simulate a crash: ACTIVE state persisted with task still pending.
+  const memory = new Memory(baseDir);
+  const task = memory.addTask({ id: 'task-interrupted', title: 'demo task', status: 'pending' });
+  memory.saveState({ state: 'ACTIVE', history: [{ from: 'IDLE', to: 'ACTIVE', event: 'start', timestamp: new Date().toISOString() }] });
+  assert.equal(memory.loadState().currentTaskId, task.id);
+
+  const orch = new Orchestrator({ memory: new Memory(baseDir), payloadDir: join(dir, 'mas') });
+  assert.equal(orch.getState(), 'IDLE');
+  const recovered = orch.getTasks().find((x) => x.id === task.id);
+  assert.equal(recovered.status, 'failed');
+  assert.match(recovered.result, /Interrupted by MAS restart/);
+
+  // The MAS is not bricked: a new submit works.
+  orch.registerAgent(makeAgent());
+  const taskId = await orch.submit('demo task');
+  assert.equal(orch.getTasks().find((x) => x.id === taskId).status, 'done');
+});
+
+test('crash in the addTask→saveState window: masState IDLE but task running → sweep marks it failed', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseDir = join(dir, '.mas');
+
+  const memory = new Memory(baseDir);
+  const task = memory.addTask({ id: 'task-orphan', title: 'demo task', status: 'pending' });
+  memory.updateTask(task.id, { status: 'running' });
+  // masState stays IDLE: a recovery based only on masState would not see this task.
+
+  const orch = new Orchestrator({ memory: new Memory(baseDir), payloadDir: join(dir, 'mas') });
+  assert.equal(orch.getState(), 'IDLE');
+  assert.equal(orch.getTasks().find((x) => x.id === task.id).status, 'failed');
+});
+
+test('unknown masState in state.json: warning and normalization to IDLE, construction does not throw', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseDir = join(dir, '.mas');
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(join(baseDir, 'state.json'), JSON.stringify({ masState: 'INVENTED_STATE', history: [], currentTaskId: null, tasks: [] }));
+
+  const warn = mock.method(console, 'warn', () => {});
+  t.after(() => warn.mock.restore());
+
+  const orch = new Orchestrator({ memory: new Memory(baseDir), payloadDir: join(dir, 'mas') });
+  assert.equal(orch.getState(), 'IDLE');
+  assert.ok(warn.mock.callCount() >= 1);
+});
+
+test('submit while a task is active is rejected with a clear error (single-task MAS)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mas-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const orch = new Orchestrator({ memory: new Memory(join(dir, '.mas')), payloadDir: join(dir, 'mas') });
+
+  // Agent with small delay to keep the first task in flight.
+  orch.registerAgent({
+    name: 'slow-agent',
+    capability: 'test',
+    canHandle: () => true,
+    async onRun() { await new Promise((r) => setTimeout(r, 20)); return { ok: true, message: 'run ok' }; },
+    async onTest() { return { ok: true, message: 'test passed' }; },
+    async onHeal() { return { ok: true, message: 'healed' }; },
+  });
+
+  const pA = orch.submit('task A');
+  await assert.rejects(() => orch.submit('task B'), /already active/);
+
+  const idA = await pA;
+  assert.equal(orch.getTasks().find((x) => x.id === idA).status, 'done');
+  // No orphan task created for the rejected submit.
+  assert.equal(orch.getTasks().length, 1);
+});
